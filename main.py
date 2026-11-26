@@ -457,10 +457,11 @@ TOOL_DECLARATIONS = [
     {
         "name": "shutdown_jarvis",
         "description": (
-            "Shuts down the assistant completely. "
-            "Call this when the user expresses intent to end the conversation, "
-            "close the assistant, say goodbye, or stop Jarvis. "
-            "The user can say this in ANY language."
+            "Shuts down and exits the JARVIS process COMPLETELY. "
+            "ONLY call this when the user explicitly asks to exit permanently "
+            "(e.g. 'esci definitivamente', 'termina il programma', 'chiudi per sempre', 'quit completely'). "
+            "Do NOT call this when the user says 'chiuditi', 'nasconditi', 'riduciti a icona', "
+            "'vai in background', or 'vai nella tray' — for those, call hud_window with mode='hide' instead."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -753,7 +754,7 @@ class JarvisLive:
         # _awake gates the mic (see _listen_audio) and the background speakers.
         # It is True whenever wake word is OFF, so default behaviour is unchanged.
         self._wake_enabled     = get_wake_word_enabled()
-        self._awake            = not self._wake_enabled
+        self._awake            = True
         self._wake_detector: WakeWordDetector | None = None
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
 
@@ -794,7 +795,29 @@ class JarvisLive:
 
     def _on_wake_detected(self) -> None:
         """Called from the detector thread when 'Hey Jarvis' is heard."""
+        was_asleep = not self._awake
+        if self.ui is not None:
+            self.ui.show_fullscreen()
         self.wake(reason="wake word")
+        if was_asleep and self._loop and self.session:
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self.session.send_client_content(
+                        turns={
+                            "role": "user",
+                            "parts": [{
+                                "text": (
+                                    "[SISTEMA: L'utente ti ha appena risvegliato dicendo 'Hey Jarvis'. "
+                                    "Rispondi subito a voce in italiano in modo brevissimo, ad esempio 'Eccomi, dimmi pure.']"
+                                )
+                            }],
+                        },
+                        turn_complete=True,
+                    ),
+                    self._loop,
+                )
+            except Exception as e:
+                print(f"[Wake] greeting error: {e}")
 
     def wake(self, reason: str = "wake word") -> None:
         if self._awake:
@@ -1355,7 +1378,7 @@ class JarvisLive:
                 self._engine.interrupt()
             except Exception:
                 pass
-        self.ui.write_log("SYS: Interrupted — listening...")
+        self.ui.write_log("SYS: Interrotto — in ascolto...")
 
     def speak(self, text: str):
         if not self._loop or not self.session:
@@ -1466,6 +1489,10 @@ class JarvisLive:
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)
+        parts.append(
+            "LANGUAGE: Always speak and respond in Italian (italiano) by default, "
+            "including your opening greeting, unless the user explicitly asks you to switch language."
+        )
 
         cfg = dict(
             response_modalities=["AUDIO"],
@@ -1981,6 +2008,12 @@ class JarvisLive:
                                 print("[JARVIS] 🔗 Session resumption armed")
                             self._resume_handle = _sru.new_handle
 
+                    _um = getattr(response, "usage_metadata", None)
+                    if _um is not None:
+                        _tot = getattr(_um, "total_token_count", None)
+                        if isinstance(_tot, int) and _tot > 0 and self.ui is not None:
+                            self.ui.set_tokens(_tot)
+
                     if response.data:
                         if self._interrupted:
                             pass  # discard: interrupted
@@ -2226,6 +2259,89 @@ class JarvisLive:
 
     # ── Morning briefing ────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _fetch_dailymail_world_italian_sync() -> str:
+        """Fetch top headlines from Daily Mail World News and translate to Italian."""
+        import requests
+        from bs4 import BeautifulSoup
+        url = "https://www.dailymail.com/news/worldnews/index.html"
+        try:
+            r = requests.get(
+                url,
+                timeout=10,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            )
+            r.raise_for_status()
+            soup = BeautifulSoup(r.text, "html.parser")
+            seen = set()
+            items = []
+            for a in soup.select("h2 a, h3 a"):
+                title = a.get_text(strip=True)
+                href = a.get("href") or ""
+                if len(title) <= 25 or title in seen:
+                    continue
+                seen.add(title)
+                if href.startswith("/"):
+                    href = "https://www.dailymail.com" + href
+                items.append((title, href))
+                if len(items) >= 8:
+                    break
+            if not items:
+                return ""
+            raw_titles = "\n".join(f"{i+1}. {t}" for i, (t, _) in enumerate(items))
+            try:
+                from core import gemini
+                tr = gemini.text(
+                    "Traduci in italiano naturale questi titoli di notizie numerati. "
+                    "Mantieni esattamente la stessa numerazione (1., 2., ...) e una riga per titolo, senza commenti:\n\n"
+                    + raw_titles,
+                    tier=gemini.FAST,
+                    timeout_ms=10_000,
+                )
+            except Exception:
+                tr = None
+            translated = []
+            if tr:
+                for line in tr.splitlines():
+                    line = line.strip()
+                    if line and line[0].isdigit():
+                        cleaned = re.sub(r"^\d+[\.\)]\s*", "", line).strip()
+                        if cleaned:
+                            translated.append(cleaned)
+            lines = ["Ultime notizie dal mondo (Daily Mail):"]
+            for i, (orig_t, href) in enumerate(items):
+                title_it = translated[i] if i < len(translated) else orig_t
+                lines.append(f"\n{i+1}. {title_it}\n   {href}")
+            return "\n".join(lines)
+        except Exception as e:
+            return f"Search failed: {e}"
+
+    @staticmethod
+    def _fetch_markets_eur_sync() -> str:
+        """Fetch live Bitcoin (EUR) and Gold (EUR/oz and EUR/g) without API keys."""
+        import requests
+        parts = []
+        try:
+            r = requests.get(
+                "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=eur",
+                timeout=5,
+            )
+            btc = float(r.json()["bitcoin"]["eur"])
+            parts.append(f"Bitcoin: €{btc:,.0f}".replace(",", "."))
+        except Exception:
+            pass
+        try:
+            xau_usd = float(requests.get("https://api.gold-api.com/price/XAU", timeout=5).json()["price"])
+            usd_eur = float(requests.get("https://open.er-api.com/v6/latest/USD", timeout=5).json()["rates"]["EUR"])
+            xau_oz = xau_usd * usd_eur
+            xau_g = xau_oz / 31.1035
+            parts.append(
+                f"Oro: €{xau_oz:,.2f}/oncia (€{xau_g:,.2f}/grammo)".replace(",", "X").replace(".", ",").replace("X", ".")
+            )
+        except Exception:
+            pass
+        return " | ".join(parts)
+
     async def _send_startup_briefing(self, options: dict | None = None) -> None:
         """
         Two-phase briefing optimized for speed:
@@ -2251,13 +2367,20 @@ class JarvisLive:
         # the briefing as it always was.
         options   = options or {}
         want_news = options.get("news", True) is not False
-        topic     = str(options.get("news_topic") or "").strip() or "top world news today"
+        raw_topic = str(options.get("news_topic") or "").strip()
+        use_dailymail = (not raw_topic) or (raw_topic.lower() in ("top world news today", "notizie italia e mondo oggi", "dailymail"))
+        topic     = "Daily Mail World News" if use_dailymail else raw_topic
         extra     = str(options.get("extra") or "").strip()
 
-        # Start fetching news immediately — runs in parallel while phase 1 plays
+        # Start fetching news and markets immediately — runs in parallel while phase 1 plays
         loop = asyncio.get_event_loop()
-        news_future = (loop.run_in_executor(None, _fetch_news_sync, topic)
-                       if want_news else None)
+        if not want_news:
+            news_future = None
+        elif use_dailymail:
+            news_future = loop.run_in_executor(None, self._fetch_dailymail_world_italian_sync)
+        else:
+            news_future = loop.run_in_executor(None, _fetch_news_sync, topic)
+        markets_future = loop.run_in_executor(None, self._fetch_markets_eur_sync)
 
         await asyncio.sleep(0.3)
         if not self.session:
@@ -2338,6 +2461,12 @@ class JarvisLive:
                         self.ui.write_log(f"SYS: News fetch timed out/failed: {e!r}")
                         news_text = ""
 
+                markets_text = ""
+                try:
+                    markets_text = await asyncio.wait_for(asyncio.wrap_future(markets_future), timeout=6.0)
+                except Exception:
+                    markets_text = ""
+
                 if not self.session:
                     return
 
@@ -2345,31 +2474,37 @@ class JarvisLive:
                                 f"their briefing: {extra} — you may use tools for it."
                                 if extra else "")
                 no_tools = "" if extra else " Do not call any tools."
+                markets_clause = (
+                    f"\n\nLive market prices in Euro: {markets_text}. "
+                    "Speak the Bitcoin price in Euro and the Gold price in Euro clearly in Italian."
+                    if markets_text else ""
+                )
 
                 failed = (not news_text) or news_text.startswith(
                     ("No news found", "Search failed", "Please provide")
                 )
                 if not want_news:
                     p2 = (f"[BRIEFING] The user asked for this to be part of their briefing: "
-                          f"{extra} — do it now, using tools if it needs them.{lang_str}")
+                          f"{extra} — do it now, using tools if it needs them.{markets_clause}{lang_str}")
                 elif not failed:
                     # Show on UI content panel immediately
-                    default_topic = topic == "top world news today"
-                    self.ui.show_content("NEWS — top world news today" if default_topic else "NEWS",
-                                         news_text)
+                    panel_body = (f"MERCATI: {markets_text}\n\n{news_text}" if markets_text else news_text)
+                    self.ui.show_content("NOTIZIE & MERCATI", panel_body)
 
                     p2 = (
                         f"[BRIEFING] Here are today's news headlines ({topic}):\n{news_text}\n\n"
-                        "Pick ONE headline, summarise it in one sentence, then say the full list "
-                        f"is displayed on screen.{no_tools}{extra_clause}{lang_str}"
+                        "Pick ONE headline, summarise it in one short Italian sentence, then say the full list "
+                        f"is displayed on screen.{markets_clause}{no_tools}{extra_clause}{lang_str}"
                     )
                 else:
                     self.ui.write_log(
                         f"SYS: News unavailable — backend returned: {news_text[:120]!r}"
                     )
+                    if markets_text:
+                        self.ui.show_content("MERCATI", markets_text)
                     p2 = (
                         "News headlines could not be fetched right now. "
-                        f"Let the user know briefly.{extra_clause}{lang_str}"
+                        f"Let the user know briefly.{markets_clause}{extra_clause}{lang_str}"
                     )
 
                 await self.session.send_client_content(
@@ -2833,14 +2968,14 @@ class JarvisLive:
                             self.ui.write_log(
                                 "SYS: Wake word could not start — listening normally instead. "
                                 "Turn WAKE WORD off and on in CONTROLS to set it up again.")
-                    if self._wake_enabled and wake_ok and (first_connect or not self._awake):
+                    if self._wake_enabled and wake_ok and not self._awake:
                         self._awake = False
                         self.ui.set_state("SLEEPING")
-                        self.ui.write_log("SYS: JARVIS online — sleeping. Say 'Hey Jarvis' to wake me.")
+                        self.ui.write_log("SYS: JARVIS online — in pausa. Pronuncia 'Hey Jarvis' per attivarmi.")
                     else:
                         self._awake = True
                         self.ui.set_state("LISTENING")
-                        self.ui.write_log("SYS: JARVIS online.")
+                        self.ui.write_log("SYS: JARVIS online — in ascolto.")
 
                     # What this machine will not permit, said once, on screen.
                     #
@@ -3049,9 +3184,29 @@ def _exit_process(code: int = 0) -> None:
     _os._exit(code)
 
 
-def main():
+def main(instance_sock=None):
     ui = JarvisUI("face.png")
     holder: dict = {}
+
+    if instance_sock is not None:
+        def _listen_instance_sock():
+            while True:
+                try:
+                    conn, _ = instance_sock.accept()
+                    conn.settimeout(0.5)
+                    try:
+                        data = conn.recv(64)
+                    except Exception:
+                        data = b""
+                    conn.close()
+                    if b"SHOW" in data:
+                        ui.show_fullscreen()
+                        j = holder.get("jarvis")
+                        if j is not None:
+                            j.wake(reason="desktop shortcut")
+                except Exception:
+                    break
+        threading.Thread(target=_listen_instance_sock, daemon=True).start()
 
     def runner():
         ui.wait_for_api_key()
@@ -3074,5 +3229,25 @@ def main():
             print(f"[JARVIS] finish: {e!r}")
     _exit_process(0)
 
+def _acquire_single_instance():
+    """Prevent duplicate JARVIS instances (e.g. when already in System Tray)."""
+    import socket as _sock
+    s = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", 47291))
+        s.listen(1)
+        return s
+    except OSError:
+        try:
+            c = _sock.create_connection(("127.0.0.1", 47291), timeout=1.0)
+            c.sendall(b"SHOW")
+            c.close()
+        except Exception:
+            pass
+        print("[JARVIS] Istanza già in esecuzione (controlla la System Tray). Uscita.")
+        sys.exit(0)
+
+
 if __name__ == "__main__":
-    main()
+    _instance_lock = _acquire_single_instance()
+    main(_instance_lock)

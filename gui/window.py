@@ -22,14 +22,14 @@ from PyQt6.QtCore import (
     QUrl, pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
-    QFontDatabase, QKeySequence, QLinearGradient, QPainter, QPainterPath,
+    QAction, QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
+    QFontDatabase, QIcon, QKeySequence, QLinearGradient, QPainter, QPainterPath,
     QPen, QPixmap, QRadialGradient, QShortcut,
 )
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QGraphicsScene, QGraphicsView, QGraphicsPixmapItem,
+    QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QSystemTrayIcon, QGraphicsScene, QGraphicsView, QGraphicsPixmapItem,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
 )
 
@@ -100,6 +100,10 @@ class MainWindow(QMainWindow):
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
+    _tokens_sig     = pyqtSignal(int)        # live token usage counter
+    _show_fs_sig    = pyqtSignal()           # restore & fullscreen from tray on wake word
+    _show_win_sig   = pyqtSignal()           # restore normal window from any thread
+    _hide_tray_sig  = pyqtSignal()           # hide to system tray & sleep from any thread
     _camera_sig     = pyqtSignal(bytes)      # show camera frame preview (small overlay)
     _cam_stream_sig = pyqtSignal(bool)       # True=start live stream, False=stop
     _cam_frame_sig  = pyqtSignal(bytes)      # live camera frame → HUD area
@@ -190,12 +194,12 @@ class MainWindow(QMainWindow):
         _cam_v.setSpacing(0)
         _cam_hdr = QHBoxLayout()
         _cam_hdr.setContentsMargins(8, 5, 8, 5)
-        _cam_title = QLabel("◈  CAMERA FEED")
+        _cam_title = QLabel("◈  FOTOCAMERA")
         _cam_title.setFont(hud_font(8, QFont.Weight.Bold))
         _cam_title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         _cam_hdr.addWidget(_cam_title)
         _cam_hdr.addStretch()
-        _cam_x = QPushButton("✕  CLOSE")
+        _cam_x = QPushButton("✕  CHIUDI")
         _cam_x.setFont(hud_font(8, QFont.Weight.Bold))
         _cam_x.setCursor(Qt.CursorShape.PointingHandCursor)
         _cam_x.setStyleSheet(f"""
@@ -394,6 +398,12 @@ class MainWindow(QMainWindow):
         self._update_metrics()
 
         self._log_sig.connect(self._log.append_log)
+        self._tokens_sig.connect(self._set_tokens)
+        self._show_fs_sig.connect(self._restore_fullscreen)
+        self._show_win_sig.connect(self._restore_from_tray)
+        self._hide_tray_sig.connect(self._hide_to_tray)
+        self._force_quit = False
+        self._init_tray()
         self._state_sig.connect(self._apply_state)
         self._content_sig.connect(self._show_content)
         self._codejob_sig.connect(self._show_code_job)
@@ -708,7 +718,7 @@ class MainWindow(QMainWindow):
     def _sync_video_mute_btn(self) -> None:
         out = self._video_sound_out if self._video_split else self._video_audio
         muted = bool(out and out.isMuted())
-        self._video_mute_btn.setText("🔇  SOUND OFF" if muted else "🔊  SOUND ON")
+        self._video_mute_btn.setText("🔇  AUDIO OFF" if muted else "🔊  AUDIO ON")
 
     def _toggle_video_mute(self) -> None:
         out = self._video_sound_out if self._video_split else self._video_audio
@@ -1230,7 +1240,7 @@ class MainWindow(QMainWindow):
         self._title_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         self._title_lbl.setToolTip(self._subtitle(display))
         name_col.addWidget(self._title_lbl)
-        self._sub_lbl = QLabel(f"{APP_VERSION}  ·  PERSONAL AI SYSTEM")
+        self._sub_lbl = QLabel(f"{APP_VERSION}  ·  SISTEMA AI PERSONALE")
         self._sub_lbl.setFont(px_font(9, QFont.Weight.DemiBold, spacing=2.2))
         self._sub_lbl.setStyleSheet(f"color: {C.PRI_DIM}; background: transparent;")
         name_col.addWidget(self._sub_lbl)
@@ -1243,12 +1253,12 @@ class MainWindow(QMainWindow):
         # read at a glance.
         self._drawer_btn = IconButton("gear", 32)
         self._drawer_btn.setCheckable(True)
-        self._drawer_btn.setToolTip("Setup — things you set once")
+        self._drawer_btn.setToolTip("Impostazioni — configurazione iniziale")
         self._drawer_btn.clicked.connect(self._toggle_drawer)
         lay.addWidget(self._drawer_btn)
         self._ctrl_btn = IconButton("sliders", 32)
         self._ctrl_btn.setCheckable(True)
-        self._ctrl_btn.setToolTip("Controls — the everyday switches")
+        self._ctrl_btn.setToolTip("Controlli — interruttori rapidi")
         self._ctrl_btn.clicked.connect(self._toggle_controls)
         lay.addWidget(self._ctrl_btn)
         lay.addStretch()
@@ -1272,7 +1282,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(clock_col)
         lay.addSpacing(4)
         self._fs_btn = IconButton("expand", 32)
-        self._fs_btn.setToolTip("Fullscreen  [F11]")
+        self._fs_btn.setToolTip("Schermo intero  [F11]")
         self._fs_btn.clicked.connect(self._toggle_fullscreen)
         lay.addWidget(self._fs_btn)
         return w
@@ -1361,8 +1371,10 @@ class MainWindow(QMainWindow):
         self._row_os = DataRow("PLATFORM", os_name)
         self._row_engine = DataRow("ENGINE", "--", "PRI")
         self._row_voice = DataRow("VOICE", "--")
+        self._row_tokens = DataRow("TOKENS", "0", "PRI")
+        self._row_cost = DataRow("COSTO STIM.", "€0.0000", "GREEN")
         for row in (self._row_uptime, self._row_proc, self._row_net, self._row_os,
-                    self._row_engine, self._row_voice):
+                    self._row_engine, self._row_voice, self._row_tokens, self._row_cost):
             stp.body.addWidget(row)
         lay.addWidget(stp)
 
@@ -1381,7 +1393,7 @@ class MainWindow(QMainWindow):
             row.hide()
             rows_lay.addWidget(row)
             self._task_rows.append(row)
-        self._tasks_empty = QLabel("No background tasks yet.")
+        self._tasks_empty = QLabel("Nessun task in background.")
         self._tasks_empty.setFont(px_font(10))
         self._tasks_empty.setWordWrap(True)
         self._tasks_empty.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
@@ -1416,7 +1428,7 @@ class MainWindow(QMainWindow):
             row.hide()
             r_lay.addWidget(row)
             self._routine_rows.append(row)
-        self._routines_empty = QLabel("No routines yet. Ask for one by voice — "
+        self._routines_empty = QLabel("Nessuna routine. Chiedine una a voce — "
                                       "\"every weekday at 08:30, tell me the weather\".")
         self._routines_empty.setFont(px_font(10))
         self._routines_empty.setWordWrap(True)
@@ -1588,7 +1600,7 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        comm = HoloPanel("COMMUNICATIONS", "LOG")
+        comm = HoloPanel("COMUNICAZIONI", "LOG")
         self._log = LogWidget()
         comm.body.addWidget(self._log)
         lay.addWidget(comm, stretch=1)
@@ -1598,7 +1610,7 @@ class MainWindow(QMainWindow):
         self._drop_zone.file_selected.connect(self._on_file_selected)
         cmd.body.addWidget(self._drop_zone)
 
-        self._file_hint = QLabel("No file loaded")
+        self._file_hint = QLabel("Nessun file caricato")
         self._file_hint.setFont(px_font(10))
         self._file_hint.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         self._file_hint.setWordWrap(True)
@@ -1609,12 +1621,12 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.setSpacing(8)
         self._mute_btn = IconButton("mic", 38, "MIC ACTIVE", "GREEN")
-        self._mute_btn.setToolTip("Mute or unmute the microphone  [F4]")
+        self._mute_btn.setToolTip("Attiva o disattiva il microfono  [F4]")
         self._mute_btn.clicked.connect(self._toggle_mute)
         self._style_mute_btn()
         row.addWidget(self._mute_btn, 1)
         self._interrupt_btn = IconButton("stop", 38, "INTERRUPT", "MUTED_C")
-        self._interrupt_btn.setToolTip("Stop the assistant mid-sentence  [ESC]")
+        self._interrupt_btn.setToolTip("Ferma l'assistente mentre parla  [ESC]")
         self._interrupt_btn.clicked.connect(self._do_interrupt)
         row.addWidget(self._interrupt_btn, 1)
         cmd.body.addLayout(row)
@@ -1677,7 +1689,7 @@ class MainWindow(QMainWindow):
             lay.addWidget(button)
             return button
 
-        fs_btn = _row(QPushButton("⛶  FULLSCREEN  [F11]"), self._BTN_DIM)
+        fs_btn = _row(QPushButton("⛶  SCHERMO INTERO  [F11]"), self._BTN_DIM)
         fs_btn.clicked.connect(self._toggle_fullscreen)
 
         self._brief_btn = _row(QPushButton())
@@ -1785,7 +1797,7 @@ class MainWindow(QMainWindow):
         row.addWidget(prompt)
 
         self._input = QLineEdit()
-        self._input.setPlaceholderText("Type a command or question…")
+        self._input.setPlaceholderText("Scrivi un comando o una domanda…")
         self._input.setFont(px_font(13))
         self._input.setStyleSheet(f"""
             QLineEdit {{
@@ -1798,7 +1810,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self._input, stretch=1)
 
         send = IconButton("send", 32)
-        send.setToolTip("Send  [Enter]")
+        send.setToolTip("Invia  [Invio]")
         send.clicked.connect(self._send)
         row.addWidget(send)
         return box
@@ -1858,6 +1870,149 @@ class MainWindow(QMainWindow):
         new[0] = max(total - want, 120)
         new[idx] = want
         split.setSizes(new)
+
+    def _set_tokens(self, total: int) -> None:
+        cost_eur = total * 0.0000005  # ~€0.50 / 1M tokens blended estimate
+        self._row_tokens.set_value(f"{total:,}")
+        self._row_cost.set_value(f"€{cost_eur:.4f}")
+
+    def _init_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self._tray = None
+            return
+        ico_path = Path(__file__).resolve().parent.parent / "config" / "jarvis.ico"
+        icon = QIcon(str(ico_path)) if ico_path.exists() else self.windowIcon()
+        self._tray = QSystemTrayIcon(icon, self)
+        self._tray.setToolTip("JARVIS — Modalità silenziosa")
+
+        menu = QMenu()
+        act_show = QAction("Apri JARVIS", self)
+        act_show.triggered.connect(self._restore_from_tray)
+        act_quit = QAction("Esci definitivamente", self)
+        act_quit.triggered.connect(self._quit_app)
+        menu.addAction(act_show)
+        menu.addSeparator()
+        menu.addAction(act_quit)
+        self._tray.setContextMenu(menu)
+        self._tray.activated.connect(
+            lambda reason: self._restore_from_tray()
+            if reason == QSystemTrayIcon.ActivationReason.DoubleClick else None
+        )
+        self._tray.show()
+
+    def _bring_to_front(self, fullscreen: bool = False) -> None:
+        if self._muted:
+            self._set_muted(False)
+        self.show()
+        state = self.windowState() & ~Qt.WindowState.WindowMinimized
+        if fullscreen:
+            self.setWindowState(state | Qt.WindowState.WindowFullScreen)
+            self.showFullScreen()
+        else:
+            self.setWindowState(state & ~Qt.WindowState.WindowFullScreen)
+            self.showNormal()
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+                user32 = ctypes.windll.user32
+                kernel32 = ctypes.windll.kernel32
+
+                user32.SetWindowPos.argtypes = [
+                    wintypes.HWND, wintypes.HWND,
+                    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                    wintypes.UINT,
+                ]
+                user32.SetWindowPos.restype = wintypes.BOOL
+                user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+                user32.SetForegroundWindow.restype = wintypes.BOOL
+                user32.GetForegroundWindow.restype = wintypes.HWND
+                user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+                user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+                user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+                user32.AttachThreadInput.restype = wintypes.BOOL
+
+                hwnd = wintypes.HWND(int(self.winId()))
+                fg_hwnd = user32.GetForegroundWindow()
+                fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+                cur_tid = kernel32.GetCurrentThreadId()
+                attached = False
+                if fg_tid and fg_tid != cur_tid:
+                    attached = bool(user32.AttachThreadInput(fg_tid, cur_tid, True))
+                try:
+                    SWP_NOMOVE = 0x0002
+                    SWP_NOSIZE = 0x0001
+                    SWP_SHOWWINDOW = 0x0040
+                    HWND_TOPMOST = wintypes.HWND(-1)
+                    HWND_NOTOPMOST = wintypes.HWND(-2)
+                    user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                                        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+                    user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                                        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+                    user32.SetForegroundWindow(hwnd)
+                finally:
+                    if attached:
+                        user32.AttachThreadInput(fg_tid, cur_tid, False)
+            except Exception as e:
+                print(f"[UI] bring_to_front win32: {e}")
+        self.raise_()
+        self.activateWindow()
+
+    def _restore_from_tray(self) -> None:
+        self._bring_to_front(fullscreen=False)
+        st = self._wake_state()
+        if st.get("enabled") and not st.get("awake") and self.on_wake_manual:
+            try:
+                self.on_wake_manual()
+            except Exception:
+                pass
+
+    def _restore_fullscreen(self) -> None:
+        self._bring_to_front(fullscreen=True)
+        st = self._wake_state()
+        if st.get("enabled") and not st.get("awake") and self.on_wake_manual:
+            try:
+                self.on_wake_manual()
+            except Exception:
+                pass
+
+    def _enter_tray_sleep(self) -> None:
+        """Ensure wake-word detector is active and put JARVIS to sleep while in tray."""
+        try:
+            st = self._wake_state()
+            if st.get("ready") and not st.get("enabled") and self.on_wake_toggle:
+                self.on_wake_toggle(True)
+                st = self._wake_state()
+            if st.get("enabled") and st.get("awake") and self.on_wake_manual:
+                self.on_wake_manual()
+            self._refresh_wake_btns()
+        except Exception:
+            pass
+
+    def _hide_to_tray(self) -> None:
+        self.hide()
+        self._enter_tray_sleep()
+        if getattr(self, "_tray", None) is not None:
+            self._tray.showMessage(
+                "JARVIS",
+                "JARVIS è nella System Tray. Pronuncia 'Hey Jarvis' per riaprirlo.",
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
+            )
+
+    def _quit_app(self) -> None:
+        self._force_quit = True
+        if getattr(self, "_tray", None) is not None:
+            self._tray.hide()
+        self.close()
+        QApplication.quit()
+
+    def closeEvent(self, event) -> None:
+        if not self._force_quit and getattr(self, "_tray", None) is not None:
+            event.ignore()
+            self._hide_to_tray()
+            return
+        super().closeEvent(event)
 
     def _show_content(self, title: str, text: str):
         """Slot — runs on Qt main thread. Updates and shows the content panel."""
@@ -2884,7 +3039,7 @@ class MainWindow(QMainWindow):
         self._style_mute_btn()
         if muted:
             self._apply_state("MUTED")
-            self._log.append_log("SYS: Microphone muted." + (f" {note}" if note else ""))
+            self._log.append_log("SYS: Microfono disattivato." + (f" {note}" if note else ""))
         else:
             self._apply_state("LISTENING")
             self._log.append_log("SYS: Microphone active." + (f" {note}" if note else ""))
@@ -2955,6 +3110,6 @@ class MainWindow(QMainWindow):
             self._overlay = None
         self._apply_state("LISTENING")
         self._assistant_name = _read_full_config().get("assistant_name", "JARVIS") or "JARVIS"
-        self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
+        self._log.append_log(f"SYS: Inizializzato. OS={os_name.upper()}. {self._assistant_name} online.")
 
 

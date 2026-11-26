@@ -85,7 +85,7 @@ def _read_full_config() -> dict:
 
 # Single source of truth for the release name — the window title, the header
 # badge and the readme must never disagree again.
-APP_VERSION  = "MARK LVII"
+APP_VERSION  = "MARK LVII 2.3"
 APP_PROTOCOL = APP_VERSION.split()[-1]
 
 _DEFAULT_W, _DEFAULT_H = 980, 700
@@ -97,27 +97,27 @@ _OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
 
 class C:
-    BG        = "#00060a"
-    PANEL     = "#010d14"
-    PANEL2    = "#010f18"
-    BORDER    = "#0d3347"
-    BORDER_B  = "#1a5c7a"
-    BORDER_A  = "#0f4060"
-    PRI       = "#00d4ff"
-    PRI_DIM   = "#007a99"
-    PRI_GHO   = "#001f2e"
-    ACC       = "#ff6b00"
-    ACC2      = "#ffcc00"
-    GREEN     = "#00ff88"
-    GREEN_D   = "#00aa55"
+    BG        = "#020810"
+    PANEL     = "#03111c"
+    PANEL2    = "#041422"
+    BORDER    = "#10425c"
+    BORDER_B  = "#207399"
+    BORDER_A  = "#145278"
+    PRI       = "#00e5ff"
+    PRI_DIM   = "#008fb3"
+    PRI_GHO   = "#002638"
+    ACC       = "#ff7b00"
+    ACC2      = "#ffd000"
+    GREEN     = "#00ff99"
+    GREEN_D   = "#00b36b"
     RED       = "#ff3355"
     MUTED_C   = "#ff3366"
-    TEXT      = "#8ffcff"
-    TEXT_DIM  = "#3a8a9a"
-    TEXT_MED  = "#5ab8cc"
-    WHITE     = "#d8f8ff"
-    DARK      = "#000d14"
-    BAR_BG    = "#011520"
+    TEXT      = "#a8ffff"
+    TEXT_DIM  = "#489fb3"
+    TEXT_MED  = "#6ccce0"
+    WHITE     = "#e6fbff"
+    DARK      = "#020f18"
+    BAR_BG    = "#021a28"
 
 
 # Keys tied to the accent colour — status colours (ACC, GREEN, RED…) stay fixed

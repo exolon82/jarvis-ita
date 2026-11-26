@@ -622,21 +622,46 @@ class HoloPanel(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
         cut = 11
+        poly = chamfer(QRectF(0.5, 0.5, W - 1, H - 1), cut)
+
+        # Deep glass gradient
         g = QLinearGradient(0, 0, 0, H)
-        g.setColorAt(0.0, blend(C.PRI, 0.085))
-        g.setColorAt(0.18, blend(C.PRI, 0.045))
-        g.setColorAt(1.0, blend(C.PRI, 0.025))
+        g.setColorAt(0.0, blend(C.PRI, 0.13))
+        g.setColorAt(0.16, blend(C.PRI, 0.065))
+        g.setColorAt(0.85, blend(C.PRI, 0.03))
+        g.setColorAt(1.0, blend(C.PRI, 0.055))
         p.setBrush(QBrush(g))
-        p.setPen(QPen(blend(C.PRI, 0.24), 1))
-        p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), cut))
-        # lit edges: the two chamfers and a short run along from each
-        p.setPen(QPen(blend(C.PRI, 0.85), 1.6))
+        # Soft neon outer halo + crisp border
+        p.setPen(QPen(with_alpha(C.PRI, 0.14), 3.2))
+        p.drawPolygon(poly)
+        p.setPen(QPen(blend(C.PRI, 0.35), 1.1))
+        p.drawPolygon(poly)
+
+        # Header glow band
+        if self._title:
+            hg = QLinearGradient(0, 1, W, self.HEADER)
+            hg.setColorAt(0.0, with_alpha(C.PRI, 0.14))
+            hg.setColorAt(0.55, with_alpha(C.PRI, 0.04))
+            hg.setColorAt(1.0, with_alpha(C.PRI, 0.0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(hg))
+            p.drawRect(QRectF(cut, 1.5, W - cut - 2, self.HEADER - 2))
+
+        # Lit chamfered edges & corner accents
+        p.setPen(QPen(blend(C.PRI, 0.95), 1.9))
         p.drawLine(QLineF(0.5, cut + 0.5, cut + 0.5, 0.5))
-        p.drawLine(QLineF(cut + 0.5, 0.5, cut + 44, 0.5))
+        p.drawLine(QLineF(cut + 0.5, 0.5, cut + 54, 0.5))
         p.drawLine(QLineF(W - 0.5, H - cut - 0.5, W - cut - 0.5, H - 0.5))
-        p.drawLine(QLineF(W - cut - 0.5, H - 0.5, W - cut - 34, H - 0.5))
+        p.drawLine(QLineF(W - cut - 0.5, H - 0.5, W - cut - 44, H - 0.5))
+        p.setPen(QPen(with_alpha(C.PRI, 0.55), 1.3))
+        p.drawLine(QLineF(W - 18, 0.5, W - 0.5, 0.5))
+        p.drawLine(QLineF(W - 0.5, 0.5, W - 0.5, 16))
+        p.drawLine(QLineF(0.5, H - 16, 0.5, H - 0.5))
+        p.drawLine(QLineF(0.5, H - 0.5, 18, H - 0.5))
         if self._title:
             p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(with_alpha(C.ACC, 0.35)))
+            p.drawRoundedRect(QRectF(10, 9.5, 7, 13), 2, 2)
             p.setBrush(QBrush(qcol(C.ACC)))
             p.drawRect(QRectF(12, 11, 3, 10))
             right = self._header_right()

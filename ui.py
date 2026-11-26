@@ -217,6 +217,34 @@ class JarvisUI:
         except Exception:
             pass
 
+    def set_tokens(self, total: int) -> None:
+        """Thread-safe: update the live token usage counter in the STATUS panel."""
+        try:
+            self._win._tokens_sig.emit(int(total))
+        except Exception:
+            pass
+
+    def show_fullscreen(self) -> None:
+        """Thread-safe: restore from System Tray and show fullscreen."""
+        try:
+            self._win._show_fs_sig.emit()
+        except Exception:
+            pass
+
+    def show_window(self) -> None:
+        """Thread-safe: restore JARVIS window (normal size) and bring to front."""
+        try:
+            self._win._show_win_sig.emit()
+        except Exception:
+            pass
+
+    def hide_to_tray(self) -> None:
+        """Thread-safe: hide JARVIS window to System Tray and enter wake-word sleep."""
+        try:
+            self._win._hide_tray_sig.emit()
+        except Exception:
+            pass
+
     def glance(self, dx: float, dy: float, hold: float = 1.1) -> None:
         """Ask the avatar to look somewhere for a moment (see HoloAvatar.glance)."""
         try:

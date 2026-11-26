@@ -27,9 +27,10 @@ from typing import Callable
 # Pretrained openwakeword model that listens for "Hey Jarvis".
 WAKE_MODEL = "hey_jarvis"
 # Score in [0,1]; above this counts as a detection. Tunable per environment.
-DEFAULT_THRESHOLD = 0.5
+DEFAULT_THRESHOLD = 0.15
 # Mic frames arrive at 16 kHz int16; this is just the detector's input rate.
 SAMPLE_RATE = 16000
+_IMPORT_LOCK = threading.Lock()
 
 
 def is_installed() -> bool:
@@ -136,7 +137,10 @@ class WakeWordDetector:
         if self._running:
             return True
         try:
-            from openwakeword.model import Model
+            with _IMPORT_LOCK:
+                import openwakeword
+                import openwakeword.utils
+                from openwakeword.model import Model
             self._model = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
         except Exception as e:
             self._logger(f"Wake word: could not load model — {e}")
@@ -204,7 +208,12 @@ class WakeWordDetector:
                 if self._reset_pending:
                     self._reset_pending = False
                     self._reset_model()
-                scores = self._model.predict(np.asarray(frame, dtype=np.int16))
+                pcm = np.asarray(frame, dtype=np.int16)
+                peak = int(np.max(np.abs(pcm))) if pcm.size else 0
+                if 250 < peak < 5000:
+                    gain = min(4.0, 6000.0 / peak)
+                    pcm = np.clip(pcm.astype(np.float32) * gain, -32768, 32767).astype(np.int16)
+                scores = self._model.predict(pcm)
                 score = 0.0
                 if isinstance(scores, dict):
                     # match the jarvis model regardless of exact key suffix
