@@ -24,7 +24,8 @@ BASE_DIR = Path(__file__).resolve().parent
 MAIN_SCRIPT = BASE_DIR / "main.py"
 SAMPLE_RATE = 16000
 CHUNK_SAMPLES = 1280  # 80 ms at 16 kHz
-THRESHOLD = 0.15
+THRESHOLD = 0.45
+CONSECUTIVE_HITS = 2
 INSTANCE_PORT = 47291
 
 
@@ -56,6 +57,7 @@ def main() -> None:
             ) as stream:
                 oww.reset()
                 check_counter = 0
+                hits = 0
                 while True:
                     check_counter += 1
                     if check_counter >= 25:  # every ~2 seconds
@@ -72,8 +74,13 @@ def main() -> None:
 
                     preds = oww.predict(pcm)
                     score = max((float(v) for k, v in preds.items() if "jarvis" in k.lower()), default=0.0)
+                    if score >= THRESHOLD:
+                        hits += 1
+                    else:
+                        hits = 0
                     now = time.monotonic()
-                    if score >= THRESHOLD and (now - last_trigger) > 4.0:
+                    if hits >= CONSECUTIVE_HITS and (now - last_trigger) > 4.0:
+                        hits = 0
                         last_trigger = now
                         subprocess.Popen([sys.executable, str(MAIN_SCRIPT)], cwd=str(BASE_DIR))
                         oww.reset()
